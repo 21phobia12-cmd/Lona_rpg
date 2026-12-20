@@ -5,9 +5,9 @@ on:
   workflow_dispatch:
     inputs:
       zip_name:
-        description: "Nome do arquivo ZIP na raiz do repositório"
-        required: true
-        default: "GrimorioAI_Nucleo_Android_0_3_0.zip"
+        description: "Nome do ZIP (opcional; vazio seleciona automaticamente)"
+        required: false
+        default: ""
         type: string
 
 permissions:
@@ -21,39 +21,80 @@ jobs:
       - name: Baixar arquivos do repositório
         uses: actions/checkout@v4
 
-      - name: Verificar e descompactar ZIP
+      - name: Localizar e descompactar ZIP
+        shell: bash
+        env:
+          ZIP_NAME: ${{ inputs.zip_name }}
+        run: |
+          set -euo pipefail
+
+          mkdir -p "$RUNNER_TEMP/grimorio-src"
+
+          if [ -n "$ZIP_NAME" ]; then
+            if [ ! -f "$ZIP_NAME" ]; then
+              echo "::error::ZIP não encontrado: $ZIP_NAME"
+              exit 1
+            fi
+            SELECTED_ZIP="$ZIP_NAME"
+          else
+            mapfile -t ZIPS < <(
+              find . -maxdepth 1 -type f -iname "*.zip" \
+                ! -name ".*" | sort
+            )
+
+            if [ "${#ZIPS[@]}" -eq 0 ]; then
+              echo "::error::Nenhum arquivo ZIP encontrado na raiz."
+              exit 1
+            fi
+
+            if [ "${#ZIPS[@]}" -gt 1 ]; then
+              echo "::error::Existem vários ZIPs. Informe qual deseja utilizar."
+              printf '%s\n' "${ZIPS[@]}"
+              exit 1
+            fi
+
+            SELECTED_ZIP="${ZIPS[0]}"
+          fi
+
+          echo "ZIP selecionado: $SELECTED_ZIP"
+
+          unzip -q "$SELECTED_ZIP" \
+            -d "$RUNNER_TEMP/grimorio-src"
+
+      - name: Encontrar projeto Android
         shell: bash
         run: |
           set -euo pipefail
 
-          ZIP_NAME="${{ inputs.zip_name }}"
+          ROOT="$RUNNER_TEMP/grimorio-src"
 
-          if [ ! -f "$ZIP_NAME" ]; then
-            echo "::error::Arquivo ZIP não encontrado: $ZIP_NAME"
-            echo "ZIPs disponíveis:"
-            find . -maxdepth 2 -type f -iname "*.zip"
-            exit 1
-          fi
+          mapfile -t PROJECTS < <(
+            find "$ROOT" -type f \
+              \( -name settings.gradle.kts \
+                 -o -name settings.gradle \) \
+              -not -path "*/.gradle/*" \
+              -printf '%h\n' | sort -u
+          )
 
-          mkdir -p "$RUNNER_TEMP/grimorio-src"
+          PROJECT_DIR=""
 
-          unzip -q "$ZIP_NAME" \
-            -d "$RUNNER_TEMP/grimorio-src"
+          for DIR in "${PROJECTS[@]}"; do
+            if [ -f "$DIR/app/build.gradle.kts" ] || \
+               [ -f "$DIR/app/build.gradle" ]; then
+              PROJECT_DIR="$DIR"
+              break
+            fi
+          done
 
-          PROJECT_DIR="$(find "$RUNNER_TEMP/grimorio-src" \
-            -name settings.gradle.kts \
-            -type f -print -quit | xargs -r dirname)"
-
-          if [ -z "$PROJECT_DIR" ] || \
-             [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ]; then
-            echo "::error::Projeto Android não encontrado dentro do ZIP."
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "::error::Nenhum projeto Android com módulo app encontrado."
+            find "$ROOT" -maxdepth 5 -type f
             exit 1
           fi
 
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-          echo "Projeto encontrado:"
-          echo "$PROJECT_DIR"
+          echo "Projeto encontrado: $PROJECT_DIR"
 
       - name: Configurar Java 17
         uses: actions/setup-java@v4
@@ -69,12 +110,13 @@ jobs:
       - name: Preparar e compilar APK
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
+          set -euo pipefail
           gradle --no-daemon assembleDebug
 
       - name: Disponibilizar APK
         uses: actions/upload-artifact@v4
         with:
           name: GrimorioAI-APK
-          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 14
