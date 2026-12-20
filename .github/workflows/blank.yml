@@ -1,0 +1,80 @@
+
+name: Preparar APK a partir de ZIP
+
+on:
+  workflow_dispatch:
+    inputs:
+      zip_name:
+        description: "Nome do arquivo ZIP na raiz do repositório"
+        required: true
+        default: "GrimorioAI_Nucleo_Android_0_3_0.zip"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  preparar-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Baixar arquivos do repositório
+        uses: actions/checkout@v4
+
+      - name: Verificar e descompactar ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ZIP_NAME="${{ inputs.zip_name }}"
+
+          if [ ! -f "$ZIP_NAME" ]; then
+            echo "::error::Arquivo ZIP não encontrado: $ZIP_NAME"
+            echo "ZIPs disponíveis:"
+            find . -maxdepth 2 -type f -iname "*.zip"
+            exit 1
+          fi
+
+          mkdir -p "$RUNNER_TEMP/grimorio-src"
+
+          unzip -q "$ZIP_NAME" \
+            -d "$RUNNER_TEMP/grimorio-src"
+
+          PROJECT_DIR="$(find "$RUNNER_TEMP/grimorio-src" \
+            -name settings.gradle.kts \
+            -type f -print -quit | xargs -r dirname)"
+
+          if [ -z "$PROJECT_DIR" ] || \
+             [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ]; then
+            echo "::error::Projeto Android não encontrado dentro do ZIP."
+            exit 1
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+          echo "Projeto encontrado:"
+          echo "$PROJECT_DIR"
+
+      - name: Configurar Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Configurar Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Preparar e compilar APK
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          gradle --no-daemon assembleDebug
+
+      - name: Disponibilizar APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: GrimorioAI-APK
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
